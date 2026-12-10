@@ -1,6 +1,10 @@
 package com.syariflab.colorblockspuzzle
 
 import android.app.Activity
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.animation.ValueAnimator
+import android.view.animation.DecelerateInterpolator
 import android.os.Bundle
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -46,13 +50,48 @@ class MainActivity : Activity() {
         private var dragY = 0f
         private var dragging = false
         private var winShown = false
+        private var animatingSlot = -1
+        private var moveProgress = 1f
+        private var moveAnimator: ValueAnimator? = null
+        private var touchDownX = 0f
+        private var touchDownY = 0f
+        private var tone: ToneGenerator? = null
         private val slotRects = mutableListOf<RectF>()
         private val buttonRects = mutableMapOf<String, RectF>()
         private var scale = 1f
         private var logicalW = 400f
         private var logicalH = 800f
 
-        init { loadSavedBoard() }
+        init {
+            loadSavedBoard()
+            tone = try { ToneGenerator(AudioManager.STREAM_MUSIC, 22) } catch (_: Exception) { null }
+        }
+
+        private fun playTone(type: Int, duration: Int = 65) {
+            if (sound) tone?.startTone(type, duration)
+        }
+
+        private fun animateMove(slot: Int) {
+            moveAnimator?.cancel()
+            animatingSlot = slot
+            moveProgress = 0f
+            moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 170L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    moveProgress = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            moveAnimator?.cancel()
+            tone?.release()
+            tone = null
+            super.onDetachedFromWindow()
+        }
 
         private fun colorBg() = if (dark) bg else 0xFFF1F3F7.toInt()
         private fun colorPanel() = if (dark) panel else 0xFFFFFFFF.toInt()
@@ -130,10 +169,14 @@ class MainActivity : Activity() {
                 round(c,r,if(selected==i) (if(dark) 0xFF263858.toInt() else 0xFFDCE7FF.toInt()) else colorPanel(),12f,if(selected==i) accent else if(dark) 0xFF2A3549.toInt() else 0xFFD8DEE8.toInt())
                 val stack=board[i]
                 for (j in stack.indices) {
-                    val y=top+slotH-8f-(j+1)*blockH
+                    val baseY=top+slotH-8f-(j+1)*blockH
+                    val lift=if(i==animatingSlot) (1f-moveProgress)*5f else 0f
+                    val y=baseY-lift
                     val br=RectF(x+6f,y+3f,x+slotW-6f,y+blockH-2f)
+                    p.alpha=if(i==animatingSlot) (150+105*moveProgress).toInt() else 255
                     round(c,br,palette[stack[j]%palette.size],7f)
                     p.color=0x28FFFFFF; p.style=Paint.Style.STROKE; p.strokeWidth=1f; c.drawRoundRect(br,7f,7f,p); p.style=Paint.Style.FILL
+                    p.alpha=255
                 }
                 if(stack.isEmpty()) text(c,"+",x+slotW/2,top+slotH/2+5,20f,colorMuted(),false,Paint.Align.CENTER)
             }
@@ -219,19 +262,21 @@ class MainActivity : Activity() {
             history.add(snapshot())
             repeat(amount){dst.add(src.removeAt(src.lastIndex))}
             moves++; selected=-1; save()
-            if(isWon()) { screen="win"; unlocked=maxOf(unlocked,level+1); prefs.edit().putInt("unlocked",unlocked).apply() }
+            animateMove(to)
+            if(isWon()) { playTone(ToneGenerator.TONE_PROP_PROMPT, 220); screen="win"; unlocked=maxOf(unlocked,level+1); prefs.edit().putInt("unlocked",unlocked).apply() }
+            else playTone(ToneGenerator.TONE_PROP_ACK, 75)
             invalidate(); return true
         }
         private fun isWon():Boolean = board.all{it.isEmpty() || (it.size==4 && it.all{v->v==it.first()})}
-        private fun undo() { if(history.isNotEmpty()) { restore(history.removeAt(history.lastIndex)); moves=(moves-1).coerceAtLeast(0); selected=-1; save(); invalidate() } }
+        private fun undo() { if(history.isNotEmpty()) { restore(history.removeAt(history.lastIndex)); moves=(moves-1).coerceAtLeast(0); selected=-1; playTone(ToneGenerator.TONE_PROP_BEEP, 80); save(); invalidate() } }
         private fun restart() { restore(initial); history.clear(); moves=0; selected=-1; screen="game"; save(); invalidate() }
         private fun startSaved() { if(board.isEmpty()) newLevel(level); else {screen="game"; selected=-1}; invalidate() }
 
         override fun onTouchEvent(e:MotionEvent):Boolean {
             val x=e.x/resources.displayMetrics.density; val y=e.y/resources.displayMetrics.density
             when(e.action) {
-                MotionEvent.ACTION_DOWN -> { dragX=x; dragY=y; dragStart=slotAt(x,y); dragging=false; return true }
-                MotionEvent.ACTION_MOVE -> { if(dragStart>=0 && (kotlin.math.abs(x-dragX)>10 || kotlin.math.abs(y-dragY)>10)) dragging=true; dragX=x; dragY=y; if(dragging)invalidate(); return true }
+                MotionEvent.ACTION_DOWN -> { touchDownX=x; touchDownY=y; dragX=x; dragY=y; dragStart=slotAt(x,y); dragging=false; return true }
+                MotionEvent.ACTION_MOVE -> { if(dragStart>=0 && (kotlin.math.abs(x-touchDownX)>12 || kotlin.math.abs(y-touchDownY)>12)) dragging=true; dragX=x; dragY=y; if(dragging)invalidate(); return true }
                 MotionEvent.ACTION_UP -> {
                     val target=buttonRects.entries.firstOrNull{it.value.contains(x,y)}?.key
                     if(target!=null) { handleButton(target); dragging=false; return true }
@@ -239,10 +284,10 @@ class MainActivity : Activity() {
                         val dest=slotAt(x,y)
                         if(dragging && dragStart>=0 && dest>=0) moveGroup(dragStart,dest)
                         else if(dest>=0) {
-                            if(selected<0) { if(board[dest].isNotEmpty()) selected=dest }
+                            if(selected<0) { if(board[dest].isNotEmpty()) { selected=dest; playTone(ToneGenerator.TONE_PROP_BEEP2, 45) } }
                             else if(selected==dest) selected=-1
                             else if(moveGroup(selected,dest)) selected=-1
-                            else if(board[dest].isNotEmpty()) selected=dest
+                            else { playTone(ToneGenerator.TONE_PROP_NACK, 55); if(board[dest].isNotEmpty()) selected=dest }
                         }
                     }
                     dragging=false; invalidate(); return true
@@ -253,13 +298,13 @@ class MainActivity : Activity() {
         private fun slotAt(x:Float,y:Float)=slotRects.indexOfFirst{it.contains(x,y)}
         private fun handleButton(id:String) {
             when(id) {
-                "play"->startSaved()
+                "play"->{playTone(ToneGenerator.TONE_PROP_BEEP,45);startSaved()}
                 "levels"->{screen="levels"}
                 "settings"->{screen="settings"}
                 "back"->{screen="home"}
-                "pause"->{screen="pause"}
+                "pause"->{playTone(ToneGenerator.TONE_PROP_BEEP,45);screen="pause"}
                 "undo"->undo()
-                "restart"->restart()
+                "restart"->{playTone(ToneGenerator.TONE_PROP_BEEP,45);restart()}
                 "theme"->{dark=!dark;save()}
                 "sound"->{sound=!sound;save()}
                 "reset"->{prefs.edit().clear().apply();level=1;unlocked=1;newLevel(1);screen="settings"}
