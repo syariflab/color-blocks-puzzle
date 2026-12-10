@@ -1,0 +1,271 @@
+package com.syariflab.colorblockspuzzle
+
+import android.app.Activity
+import android.os.Bundle
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import kotlin.math.min
+import kotlin.random.Random
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(12, 16, 27)
+        window.navigationBarColor = android.graphics.Color.rgb(12, 16, 27)
+        window.decorView.systemUiVisibility = 0
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        setContentView(GameView())
+    }
+
+    inner class GameView : View(this) {
+        private val prefs = getSharedPreferences("color_blocks_save", MODE_PRIVATE)
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val bg = 0xFF0C101B.toInt()
+        private val panel = 0xFF171E2D.toInt()
+        private val muted = 0xFF8994A8.toInt()
+        private val white = 0xFFF4F6FA.toInt()
+        private val accent = 0xFF7C9CFF.toInt()
+        private val palette = intArrayOf(0xFFEF5350.toInt(),0xFF4385F5.toInt(),0xFF35B878.toInt(),0xFFF2C94C.toInt(),0xFF9B72E8.toInt(),0xFFFF914D.toInt(),0xFF32C5D2.toInt(),0xFFEC75B7.toInt())
+        private var screen = "home"
+        private var level = prefs.getInt("level", 1)
+        private var unlocked = prefs.getInt("unlocked", 1)
+        private var board: MutableList<MutableList<Int>> = mutableListOf()
+        private var initial: List<List<Int>> = emptyList()
+        private val history = mutableListOf<List<List<Int>>>()
+        private var selected = -1
+        private var moves = 0
+        private var dark = prefs.getBoolean("dark", true)
+        private var sound = prefs.getBoolean("sound", false)
+        private var dragStart = -1
+        private var dragX = 0f
+        private var dragY = 0f
+        private var dragging = false
+        private var winShown = false
+        private val slotRects = mutableListOf<RectF>()
+        private val buttonRects = mutableMapOf<String, RectF>()
+        private var scale = 1f
+        private var logicalW = 400f
+        private var logicalH = 800f
+
+        init { loadSavedBoard() }
+
+        private fun colorBg() = if (dark) bg else 0xFFF1F3F7.toInt()
+        private fun colorPanel() = if (dark) panel else 0xFFFFFFFF.toInt()
+        private fun colorText() = if (dark) white else 0xFF202638.toInt()
+        private fun colorMuted() = if (dark) muted else 0xFF687287.toInt()
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            scale = resources.displayMetrics.density
+            logicalW = width / scale
+            logicalH = height / scale
+            canvas.save()
+            canvas.scale(scale, scale)
+            canvas.drawColor(colorBg())
+            buttonRects.clear()
+            when (screen) {
+                "home" -> drawHome(canvas)
+                "game" -> drawGame(canvas)
+                "pause" -> { drawGame(canvas); drawOverlay(canvas, "PAUSED", listOf("Resume","Restart","Home")) }
+                "win" -> { drawGame(canvas); drawOverlay(canvas, "LEVEL COMPLETE", listOf("Next Level","Replay","Home")) }
+                "levels" -> drawLevels(canvas)
+                "settings" -> drawSettings(canvas)
+            }
+            canvas.restore()
+        }
+
+        private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean = false, align: Paint.Align = Paint.Align.LEFT) {
+            p.color = color; p.textSize = size; p.typeface = if (bold) Typeface.create("sans-serif", Typeface.BOLD) else Typeface.create("sans-serif", Typeface.NORMAL); p.textAlign = align
+            p.style = Paint.Style.FILL; c.drawText(s, x, y, p)
+        }
+        private fun round(c: Canvas, r: RectF, color: Int, radius: Float = 16f, stroke: Int? = null) {
+            p.color = color; p.style = Paint.Style.FILL; c.drawRoundRect(r, radius, radius, p)
+            if (stroke != null) { p.color = stroke; p.style = Paint.Style.STROKE; p.strokeWidth = 1.4f; c.drawRoundRect(r, radius, radius, p); p.style = Paint.Style.FILL }
+        }
+        private fun button(c: Canvas, id: String, label: String, x: Float, y: Float, w: Float, h: Float, primary: Boolean = false) {
+            val r = RectF(x,y,x+w,y+h); buttonRects[id] = r
+            round(c,r, if(primary) accent else colorPanel(),14f, if(primary) null else if(dark) 0xFF293449.toInt() else 0xFFDCE1EA.toInt())
+            text(c,label,x+w/2,y+h/2+5,14f,if(primary) 0xFF10182A.toInt() else colorText(),true,Paint.Align.CENTER)
+        }
+        private fun drawHome(c: Canvas) {
+            text(c,"COLOR",logicalW/2,logicalH*0.23f,18f,accent,true,Paint.Align.CENTER)
+            text(c,"BLOCKS",logicalW/2,logicalH*0.23f+48,42f,colorText(),true,Paint.Align.CENTER)
+            text(c,"PUZZLE",logicalW/2,logicalH*0.23f+78,13f,colorMuted(),true,Paint.Align.CENTER)
+            drawMiniBlocks(c,logicalW/2,logicalH*0.43f)
+            button(c,"play","PLAY",logicalW*0.15f,logicalH*0.58f,logicalW*0.7f,54f,true)
+            button(c,"levels","LEVELS",logicalW*0.15f,logicalH*0.58f+68,logicalW*0.7f,48f)
+            button(c,"settings","SETTINGS",logicalW*0.15f,logicalH*0.58f+128,logicalW*0.7f,48f)
+            text(c,"OFFLINE  •  NO ADS",logicalW/2,logicalH-34,11f,colorMuted(),true,Paint.Align.CENTER)
+        }
+        private fun drawMiniBlocks(c: Canvas,cx:Float,cy:Float) {
+            val cols = palette.take(4)
+            for (i in 0..3) { val x=cx-88+i*46; val y=cy+(i%2)*10
+                round(c,RectF(x,y,x+38,y+38),cols[i],9f)
+                round(c,RectF(x+7,y+7,x+31,y+31),0x22FFFFFF,5f)
+            }
+        }
+        private fun drawGame(c: Canvas) {
+            text(c,"COLOR BLOCKS",20f,36f,13f,accent,true)
+            text(c,"LEVEL $level",logicalW/2,78f,23f,colorText(),true,Paint.Align.CENTER)
+            text(c,"$moves MOVES",logicalW/2,101f,11f,colorMuted(),true,Paint.Align.CENTER)
+            button(c,"pause","Ⅱ",logicalW-64f,18f,44f,38f)
+            val count = board.size.coerceAtLeast(1)
+            val gap = 10f
+            val slotW = min(58f,(logicalW-36f-gap*(count-1))/count)
+            val total = count*slotW+(count-1)*gap
+            val startX = (logicalW-total)/2f
+            val blockH = 38f
+            val slotH = 4*blockH+16f
+            val top = (logicalH*0.43f-slotH/2f).coerceAtLeast(145f)
+            slotRects.clear()
+            for (i in board.indices) {
+                val x=startX+i*(slotW+gap)
+                val r=RectF(x,top,x+slotW,top+slotH)
+                slotRects.add(r)
+                round(c,r,if(selected==i) (if(dark) 0xFF263858.toInt() else 0xFFDCE7FF.toInt()) else colorPanel(),12f,if(selected==i) accent else if(dark) 0xFF2A3549.toInt() else 0xFFD8DEE8.toInt())
+                val stack=board[i]
+                for (j in stack.indices) {
+                    val y=top+slotH-8f-(j+1)*blockH
+                    val br=RectF(x+6f,y+3f,x+slotW-6f,y+blockH-2f)
+                    round(c,br,palette[stack[j]%palette.size],7f)
+                    p.color=0x28FFFFFF; p.style=Paint.Style.STROKE; p.strokeWidth=1f; c.drawRoundRect(br,7f,7f,p); p.style=Paint.Style.FILL
+                }
+                if(stack.isEmpty()) text(c,"+",x+slotW/2,top+slotH/2+5,20f,colorMuted(),false,Paint.Align.CENTER)
+            }
+            val controlsY=(top+slotH+36f).coerceAtMost(logicalH-130f)
+            button(c,"undo","UNDO",20f,controlsY, (logicalW-54f)/2f,46f)
+            button(c,"restart","RESTART",34f+(logicalW-54f)/2f,controlsY,(logicalW-54f)/2f,46f)
+            text(c,"Tap a stack, then tap a destination  •  Drag also works",logicalW/2,logicalH-30f,10f,colorMuted(),false,Paint.Align.CENTER)
+            if(dragging && dragStart in board.indices) drawFloating(c,dragX,dragY,board[dragStart].lastOrNull())
+        }
+        private fun drawFloating(c:Canvas,x:Float,y:Float,col:Int?) { if(col==null)return; round(c,RectF(x-22,y-22,x+22,y+22),palette[col%palette.size],8f) }
+        private fun drawOverlay(c:Canvas,title:String,labels:List<String>) {
+            p.color=0xB9000000.toInt(); c.drawRect(0f,0f,logicalW,logicalH,p)
+            val w=logicalW-52f; val h=250f; val x=26f; val y=(logicalH-h)/2f
+            round(c,RectF(x,y,x+w,y+h),colorPanel(),22f)
+            text(c,title,logicalW/2,y+48,20f,colorText(),true,Paint.Align.CENTER)
+            labels.forEachIndexed { i,s -> button(c,"overlay$i",s,x+22,y+75+i*55,w-44,44f,i==0) }
+        }
+        private fun drawLevels(c:Canvas) {
+            text(c,"SELECT LEVEL",logicalW/2,58f,22f,colorText(),true,Paint.Align.CENTER)
+            button(c,"back","BACK",18f,18f,66f,36f)
+            val cols=4; val cell=(logicalW-52f)/4
+            for(i in 1..min(unlocked,100)) {
+                val n=i-1; val x=18f+(n%cols)*cell; val y=100f+(n/cols)*62f
+                val r=RectF(x,y,x+cell-8,y+48)
+                round(c,r,if(i==level) accent else colorPanel(),10f)
+                text(c,i.toString(),r.centerX(),r.centerY()+5,14f,if(i==level) 0xFF10182A.toInt() else colorText(),true,Paint.Align.CENTER)
+                buttonRects["level$i"]=r
+            }
+        }
+        private fun drawSettings(c:Canvas) {
+            text(c,"SETTINGS",logicalW/2,70f,24f,colorText(),true,Paint.Align.CENTER)
+            button(c,"back","BACK",18f,18f,66f,36f)
+            button(c,"theme","THEME: "+if(dark)"DARK" else "LIGHT",30f,150f,logicalW-60,54f)
+            button(c,"sound","SOUND: "+if(sound)"ON" else "OFF",30f,220f,logicalW-60,54f)
+            button(c,"reset","RESET PROGRESS",30f,310f,logicalW-60,54f)
+            text(c,"No ads. No account. No internet required.",logicalW/2,logicalH-50,11f,colorMuted(),false,Paint.Align.CENTER)
+        }
+        private fun drawOverlayDummy() {}
+
+        private fun newLevel(n:Int) {
+            level=n.coerceAtLeast(1); val colors=when(level){ in 1..5->2; in 6..10->3; in 11..20->3; in 21..40->4; in 41..60->5; in 61..75->6; else->(6+(level-76)/12).coerceAtMost(8) }
+            val stacks=MutableList(colors+1){ mutableListOf<Int>() }
+            for(col in 0 until colors) repeat(4){ stacks[col].add(col) }
+            val rng=Random(level*7919+31)
+            repeat(18+level*2.coerceAtMost(100)) {
+                val sources=stacks.indices.filter{stacks[it].size>1}
+                if(sources.isNotEmpty()) {
+                    val s=sources.random(rng); val col=stacks[s].last()
+                    val dests=stacks.indices.filter{it!=s && stacks[it].size<4 && (stacks[it].isEmpty() || stacks[it].last()!=col)}
+                    if(dests.isNotEmpty()) { val d=dests.random(rng); stacks[d].add(stacks[s].removeAt(stacks[s].lastIndex)) }
+                }
+            }
+            board=stacks
+            initial=board.map{it.toList()}
+            history.clear(); selected=-1; moves=0; winShown=false; screen="game"
+            save()
+            invalidate()
+        }
+        private fun save() {
+            val encoded=board.joinToString(";"){it.joinToString(",")}
+            prefs.edit().putInt("level",level).putInt("unlocked",unlocked).putString("board",encoded).putInt("moves",moves).putBoolean("dark",dark).putBoolean("sound",sound).apply()
+        }
+        private fun loadSavedBoard() {
+            val raw=prefs.getString("board",null)
+            if(raw.isNullOrBlank()) { newLevel(level); screen="home"; return }
+            board=raw.split(";").map{part->if(part.isBlank()) mutableListOf() else part.split(",").mapNotNull{it.toIntOrNull()}.toMutableList()}.toMutableList()
+            initial=board.map{it.toList()}; moves=prefs.getInt("moves",0); screen="home"
+        }
+        private fun snapshot()=board.map{it.toList()}
+        private fun restore(s:List<List<Int>>) { board=s.map{it.toMutableList()}.toMutableList() }
+        private fun moveGroup(from:Int,to:Int):Boolean {
+            if(from !in board.indices || to !in board.indices || from==to) return false
+            val src=board[from]; val dst=board[to]
+            if(src.isEmpty() || dst.size>=4) return false
+            val col=src.last()
+            if(dst.isNotEmpty() && dst.last()!=col) return false
+            val group=src.asReversed().takeWhile{it==col}.size
+            val amount=min(group,4-dst.size)
+            if(amount<=0) return false
+            history.add(snapshot())
+            repeat(amount){dst.add(src.removeAt(src.lastIndex))}
+            moves++; selected=-1; save()
+            if(isWon()) { screen="win"; unlocked=maxOf(unlocked,level+1); prefs.edit().putInt("unlocked",unlocked).apply() }
+            invalidate(); return true
+        }
+        private fun isWon():Boolean = board.all{it.isEmpty() || (it.size==4 && it.all{v->v==it.first()})}
+        private fun undo() { if(history.isNotEmpty()) { restore(history.removeAt(history.lastIndex)); moves=(moves-1).coerceAtLeast(0); selected=-1; save(); invalidate() } }
+        private fun restart() { restore(initial); history.clear(); moves=0; selected=-1; screen="game"; save(); invalidate() }
+        private fun startSaved() { if(board.isEmpty()) newLevel(level); else {screen="game"; selected=-1}; invalidate() }
+
+        override fun onTouchEvent(e:MotionEvent):Boolean {
+            val x=e.x/resources.displayMetrics.density; val y=e.y/resources.displayMetrics.density
+            when(e.action) {
+                MotionEvent.ACTION_DOWN -> { dragX=x; dragY=y; dragStart=slotAt(x,y); dragging=false; return true }
+                MotionEvent.ACTION_MOVE -> { if(dragStart>=0 && (kotlin.math.abs(x-dragX)>10 || kotlin.math.abs(y-dragY)>10)) dragging=true; dragX=x; dragY=y; if(dragging)invalidate(); return true }
+                MotionEvent.ACTION_UP -> {
+                    val target=buttonRects.entries.firstOrNull{it.value.contains(x,y)}?.key
+                    if(target!=null) { handleButton(target); dragging=false; return true }
+                    if(screen=="game") {
+                        val dest=slotAt(x,y)
+                        if(dragging && dragStart>=0 && dest>=0) moveGroup(dragStart,dest)
+                        else if(dest>=0) {
+                            if(selected<0) { if(board[dest].isNotEmpty()) selected=dest }
+                            else if(selected==dest) selected=-1
+                            else if(moveGroup(selected,dest)) selected=-1
+                            else if(board[dest].isNotEmpty()) selected=dest
+                        }
+                    }
+                    dragging=false; invalidate(); return true
+                }
+            }
+            return true
+        }
+        private fun slotAt(x:Float,y:Float)=slotRects.indexOfFirst{it.contains(x,y)}
+        private fun handleButton(id:String) {
+            when(id) {
+                "play"->startSaved()
+                "levels"->{screen="levels"}
+                "settings"->{screen="settings"}
+                "back"->{screen="home"}
+                "pause"->{screen="pause"}
+                "undo"->undo()
+                "restart"->restart()
+                "theme"->{dark=!dark;save()}
+                "sound"->{sound=!sound;save()}
+                "reset"->{prefs.edit().clear().apply();level=1;unlocked=1;newLevel(1);screen="settings"}
+                "overlay0"->{if(screen=="pause")screen="game" else if(screen=="win")newLevel(level+1)}
+                "overlay1"->{if(screen=="pause" || screen=="win")restart()}
+                "overlay2"->{screen="home"}
+                else->if(id.startsWith("level")) { val n=id.removePrefix("level").toIntOrNull()?:1; if(n<=unlocked){level=n;newLevel(n)} }
+            }
+            invalidate()
+        }
+    }
+}
