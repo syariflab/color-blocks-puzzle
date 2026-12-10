@@ -231,8 +231,8 @@ class MainActivity : Activity() {
             val columns=(((logicalW-36f+gap)/(58f+gap)).toInt()).coerceAtLeast(3)
             val rows=(count+columns-1)/columns
             val slotW=((logicalW-36f-gap*(columns-1))/columns).coerceAtLeast(48f)
-            val blockH=30f
-            val slotH=4*blockH+16f
+            val blockH=26f
+            val slotH=capacityForLevel(level)*blockH+16f
             val rowGap=22f
             val contentHeight=rows*slotH+(rows-1)*rowGap
             val viewportTop=132f
@@ -332,6 +332,12 @@ class MainActivity : Activity() {
         }
         private fun drawOverlayDummy() {}
 
+        private fun capacityForLevel(n:Int):Int = when(n) {
+            in 1..20 -> 4
+            in 21..45 -> 5
+            else -> 6
+        }
+
         private fun colorsForLevel(n:Int):Int = when(n) {
             in 1..5 -> 2
             in 6..20 -> 3
@@ -381,35 +387,29 @@ class MainActivity : Activity() {
             button(c,"finalHome","HOME",30f,logicalH*0.68f+120f,logicalW-60f,46f)
         }
 
-        private fun isWonBoard(state:List<List<Int>>):Boolean =
-            state.all { stack -> stack.isEmpty() || (stack.size==4 && stack.all { it==stack.first() }) }
+        private fun isWonBoard(state:List<List<Int>>, capacity:Int=capacityForLevel(level)):Boolean =
+            state.all { stack -> stack.isEmpty() || (stack.size==capacity && stack.all { it==stack.first() }) }
 
-        private fun isBoardValid(state:List<List<Int>>, colors:Int):Boolean {
-            if(state.size!=colors+1 || state.any { it.size>4 }) return false
+        private fun isBoardValid(state:List<List<Int>>, colors:Int, capacity:Int=capacityForLevel(level)):Boolean {
+            if(state.size!=colors+1 || state.any { it.size>capacity }) return false
             if(state.flatten().any { it !in 0 until colors }) return false
-            return (0 until colors).all { color -> state.sumOf { stack -> stack.count { it==color } }==4 }
+            return (0 until colors).all { color -> state.sumOf { stack -> stack.count { it==color } }==capacity }
         }
 
         private fun generateSolvableBoard(n:Int):MutableList<MutableList<Int>> {
             val colors=colorsForLevel(n)
-            // Targets reflect the practical reverse-scramble capacity of this ruleset.
-            val targetMoves=when(n) {
-                in 1..20 -> colors+1
-                in 21..40 -> colors+2
-                in 41..60 -> colors+3
-                in 61..80 -> colors+4
-                in 81..99 -> colors*2
-                else -> colors*2
-            }
+            val capacity=capacityForLevel(n)
+            val totalBlocks=colors*capacity
+            val targetMoves=(totalBlocks*0.76f).toInt().coerceAtLeast(colors+2)
             var bestBoard:MutableList<MutableList<Int>>?=null
-            var bestMoves=-1
-            repeat(128) { attempt ->
+            var bestScore=Int.MIN_VALUE
+            repeat(512) { attempt ->
                 val stacks=MutableList(colors+1) { mutableListOf<Int>() }
-                for(color in 0 until colors) repeat(4) { stacks[color].add(color) }
+                for(color in 0 until colors) repeat(capacity) { stacks[color].add(color) }
                 val reverseMoves=mutableListOf<Pair<Int,Int>>()
                 val rng=Random(n.toLong()*7919L+31L+attempt*104729L)
                 var guard=0
-                while(reverseMoves.size<targetMoves && guard<targetMoves*12) {
+                while(reverseMoves.size<targetMoves && guard<targetMoves*16) {
                     guard++
                     val options=mutableListOf<Pair<Int,Int>>()
                     for(from in stacks.indices) {
@@ -419,8 +419,7 @@ class MainActivity : Activity() {
                         for(to in stacks.indices) {
                             if(to==from) continue
                             val destination=stacks[to]
-                            if(destination.size<4 && (destination.isEmpty() || destination.last()!=color))
-                                options.add(from to to)
+                            if(destination.size<capacity && (destination.isEmpty() || destination.last()!=color)) options.add(from to to)
                         }
                     }
                     if(options.isEmpty()) break
@@ -428,32 +427,30 @@ class MainActivity : Activity() {
                     stacks[to].add(stacks[from].removeAt(stacks[from].lastIndex))
                     reverseMoves.add(from to to)
                 }
-
-                // Validate a complete legal solution path before accepting this board.
                 val proof=stacks.map { it.toMutableList() }.toMutableList()
                 var proofValid=true
                 for((originalSource,originalDestination) in reverseMoves.asReversed()) {
                     val source=proof[originalDestination]
                     val destination=proof[originalSource]
-                    if(source.isEmpty()) continue
-                    if(destination.size>=4) { proofValid=false; break }
+                    if(source.isEmpty() || destination.size>=capacity) { proofValid=false; break }
                     val color=source.last()
                     if(destination.isNotEmpty() && destination.last()!=color) { proofValid=false; break }
                     val group=source.asReversed().takeWhile { it==color }.size
-                    val amount=min(group,4-destination.size)
+                    val amount=min(group,capacity-destination.size)
                     if(amount<=0) { proofValid=false; break }
                     repeat(amount) { destination.add(source.removeAt(source.lastIndex)) }
                 }
-                if(proofValid && isWonBoard(proof) && isBoardValid(stacks,colors) &&
-                    !isWonBoard(stacks) && reverseMoves.size>bestMoves) {
-                    bestBoard=stacks.map { it.toMutableList() }.toMutableList()
-                    bestMoves=reverseMoves.size
+                if(proofValid && isWonBoard(proof,capacity) && isBoardValid(stacks,colors,capacity) && !isWonBoard(stacks,capacity)) {
+                    val mixedStacks=stacks.count { it.distinct().size>1 }
+                    val transitions=stacks.sumOf { stack -> (1 until stack.size).count { stack[it]!=stack[it-1] } }
+                    val occupied=stacks.count { it.isNotEmpty() }
+                    val score=reverseMoves.size*100 + mixedStacks*55 + transitions*18 + occupied*7
+                    if(score>bestScore) { bestBoard=stacks.map { it.toMutableList() }.toMutableList(); bestScore=score }
                 }
             }
             if(bestBoard!=null) return bestBoard!!
-            // Last-resort integrity fallback; normal generation retains the best verified scramble.
             val fallback=MutableList(colors+1) { mutableListOf<Int>() }
-            for(color in 0 until colors) repeat(4) { fallback[color].add(color) }
+            for(color in 0 until colors) repeat(capacity) { fallback[color].add(color) }
             fallback[colors].add(fallback[0].removeAt(fallback[0].lastIndex))
             return fallback
         }
@@ -520,11 +517,12 @@ class MainActivity : Activity() {
         private fun moveGroup(from:Int,to:Int):Boolean {
             if(from !in board.indices || to !in board.indices || from==to) return false
             val src=board[from]; val dst=board[to]
-            if(src.isEmpty() || dst.size>=4) return false
+            val capacity=capacityForLevel(level)
+            if(src.isEmpty() || dst.size>=capacity) return false
             val col=src.last()
             if(dst.isNotEmpty() && dst.last()!=col) return false
             val group=src.asReversed().takeWhile{it==col}.size
-            val amount=min(group,4-dst.size)
+            val amount=min(group,capacity-dst.size)
             if(amount<=0) return false
             history.add(snapshot())
             repeat(amount){dst.add(src.removeAt(src.lastIndex))}
@@ -581,7 +579,7 @@ class MainActivity : Activity() {
                     if(gameScrolling) {
                         val cols=(((logicalW-36f+10f)/(58f+10f)).toInt()).coerceAtLeast(3)
                         val rows=(board.size+cols-1)/cols
-                        val contentHeight=rows*136f+(rows-1)*22f
+                        val contentHeight=rows*(capacityForLevel(level)*26f+16f)+(rows-1)*22f
                         val maxScroll=(contentHeight-boardViewport.height()).coerceAtLeast(0f)
                         gameScrollOffset=(gameScrollOffset+gameLastTouchY-y).coerceIn(0f,maxScroll)
                         gameLastTouchY=y
