@@ -178,7 +178,7 @@ class MainActivity : Activity() {
             val stacks=MutableList(colors+1){ mutableListOf<Int>() }
             for(col in 0 until colors) repeat(4){ stacks[col].add(col) }
             val rng=Random(level*7919+31)
-            repeat(18+level*2.coerceAtMost(100)) {
+            repeat(18+(level*2).coerceAtMost(100)) {
                 val sources=stacks.indices.filter{stacks[it].size>1}
                 if(sources.isNotEmpty()) {
                     val s=sources.random(rng); val col=stacks[s].last()
@@ -194,13 +194,13 @@ class MainActivity : Activity() {
         }
         private fun save() {
             val encoded=board.joinToString(";"){it.joinToString(",")}
-            prefs.edit().putInt("level",level).putInt("unlocked",unlocked).putString("board",encoded).putInt("moves",moves).putBoolean("dark",dark).putBoolean("sound",sound).apply()
+            val initialEncoded=initial.joinToString(";"){it.joinToString(",")}\n            prefs.edit().putInt("level",level).putInt("unlocked",unlocked).putString("board",encoded).putString("initial",initialEncoded).putInt("moves",moves).putBoolean("dark",dark).putBoolean("sound",sound).apply()
         }
         private fun loadSavedBoard() {
             val raw=prefs.getString("board",null)
             if(raw.isNullOrBlank()) { newLevel(level); screen="home"; return }
             board=raw.split(";").map{part->if(part.isBlank()) mutableListOf() else part.split(",").mapNotNull{it.toIntOrNull()}.toMutableList()}.toMutableList()
-            initial=board.map{it.toList()}; moves=prefs.getInt("moves",0); screen="home"
+            val savedInitial=prefs.getString("initial",null)\n            initial=if(savedInitial.isNullOrBlank()) board.map{it.toList()} else savedInitial.split(";").map{part->if(part.isBlank()) emptyList() else part.split(",").mapNotNull{it.toIntOrNull()}}\n            moves=prefs.getInt("moves",0); screen="home"
         }
         private fun snapshot()=board.map{it.toList()}
         private fun restore(s:List<List<Int>>) { board=s.map{it.toMutableList()}.toMutableList() }
