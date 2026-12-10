@@ -37,8 +37,8 @@ class MainActivity : Activity() {
         private val accent = 0xFF7C9CFF.toInt()
         private val palette = intArrayOf(0xFFEF5350.toInt(),0xFF4385F5.toInt(),0xFF35B878.toInt(),0xFFF2C94C.toInt(),0xFF9B72E8.toInt(),0xFFFF914D.toInt(),0xFF32C5D2.toInt(),0xFFEC75B7.toInt())
         private var screen = "home"
-        private var level = prefs.getInt("level", 1)
-        private var unlocked = prefs.getInt("unlocked", 1)
+        private var level = prefs.getInt("level", 1).coerceAtLeast(1)
+        private var unlocked = prefs.getInt("unlocked", 1).coerceAtLeast(1)
         private var board: MutableList<MutableList<Int>> = mutableListOf()
         private var initial: List<List<Int>> = emptyList()
         private val history = mutableListOf<List<List<Int>>>()
@@ -337,7 +337,10 @@ class MainActivity : Activity() {
                 for((originalSource,originalDestination) in reverseMoves.asReversed()) {
                     val source=proof[originalDestination]
                     val destination=proof[originalSource]
-                    if(source.isEmpty() || destination.size>=4) { proofValid=false; break }
+                    // A previous inverse group move may already have returned
+                    // several identical blocks from this same destination.
+                    if(source.isEmpty()) continue
+                    if(destination.size>=4) { proofValid=false; break }
                     val color=source.last()
                     if(destination.isNotEmpty() && destination.last()!=color) { proofValid=false; break }
                     val group=source.asReversed().takeWhile { it==color }.size
