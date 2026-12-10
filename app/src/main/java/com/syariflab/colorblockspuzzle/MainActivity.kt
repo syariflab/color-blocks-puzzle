@@ -59,6 +59,11 @@ class MainActivity : Activity() {
         private val activeTracks = mutableSetOf<AudioTrack>()
         private val slotRects = mutableListOf<RectF>()
         private val buttonRects = mutableMapOf<String, RectF>()
+        private val boardViewport = RectF()
+        private var gameScrollOffset = 0f
+        private var gameBoardTouch = false
+        private var gameScrolling = false
+        private var gameLastTouchY = 0f
         private var scale = 1f
         private var logicalW = 400f
         private var logicalH = 800f
@@ -205,38 +210,71 @@ class MainActivity : Activity() {
             text(c,"LEVEL $level",logicalW/2,78f,23f,colorText(),true,Paint.Align.CENTER)
             text(c,"$moves MOVES",logicalW/2,101f,11f,colorMuted(),true,Paint.Align.CENTER)
             button(c,"pause","Ⅱ",logicalW-64f,18f,44f,38f)
-            val count = board.size.coerceAtLeast(1)
-            val gap = 10f
-            val slotW = min(58f,(logicalW-36f-gap*(count-1))/count)
-            val total = count*slotW+(count-1)*gap
-            val startX = (logicalW-total)/2f
-            val blockH = 38f
-            val slotH = 4*blockH+16f
-            val top = (logicalH*0.43f-slotH/2f).coerceAtLeast(145f)
+
+            // The action bar stays fixed while the board scrolls independently.
+            val controlsY=logicalH-112f
+            val controlGap=18f
+            val buttonW=(logicalW-40f-controlGap)/2f
+            button(c,"undo","UNDO",20f,controlsY,buttonW,48f)
+            button(c,"restart","RESTART",20f+buttonW+controlGap,controlsY,buttonW,48f)
+            text(c,"Tap a stack, then tap a destination  •  Drag also works",
+                logicalW/2,logicalH-30f,10f,colorMuted(),false,Paint.Align.CENTER)
+
+            val count=board.size.coerceAtLeast(1)
+            val gap=10f
+            val columns=(((logicalW-36f+gap)/(58f+gap)).toInt()).coerceAtLeast(3)
+            val rows=(count+columns-1)/columns
+            val slotW=((logicalW-36f-gap*(columns-1))/columns).coerceAtLeast(48f)
+            val blockH=30f
+            val slotH=4*blockH+16f
+            val rowGap=22f
+            val contentHeight=rows*slotH+(rows-1)*rowGap
+            val viewportTop=132f
+            val viewportBottom=(controlsY-18f).coerceAtLeast(viewportTop+80f)
+            boardViewport.set(12f,viewportTop,logicalW-12f,viewportBottom)
+            val maxScroll=(contentHeight-boardViewport.height()).coerceAtLeast(0f)
+            gameScrollOffset=gameScrollOffset.coerceIn(0f,maxScroll)
+
             slotRects.clear()
-            for (i in board.indices) {
-                val x=startX+i*(slotW+gap)
-                val r=RectF(x,top,x+slotW,top+slotH)
+            c.save()
+            c.clipRect(boardViewport)
+            for(i in board.indices) {
+                val col=i%columns
+                val row=i/columns
+                val x=18f+col*(slotW+gap)
+                val y=viewportTop+row*(slotH+rowGap)-gameScrollOffset
+                val r=RectF(x,y,x+slotW,y+slotH)
                 slotRects.add(r)
-                round(c,r,if(selected==i) (if(dark) 0xFF263858.toInt() else 0xFFDCE7FF.toInt()) else colorPanel(),12f,if(selected==i) accent else if(dark) 0xFF2A3549.toInt() else 0xFFD8DEE8.toInt())
+                round(c,r,if(selected==i) (if(dark) 0xFF263858.toInt() else 0xFFDCE7FF.toInt()) else colorPanel(),
+                    12f,if(selected==i) accent else if(dark) 0xFF2A3549.toInt() else 0xFFD8DEE8.toInt())
                 val stack=board[i]
-                for (j in stack.indices) {
-                    val baseY=top+slotH-8f-(j+1)*blockH
+                for(j in stack.indices) {
+                    val baseY=y+slotH-8f-(j+1)*blockH
                     val lift=if(i==animatingSlot) (1f-moveProgress)*5f else 0f
-                    val y=baseY-lift
-                    val br=RectF(x+6f,y+3f,x+slotW-6f,y+blockH-2f)
+                    val block=RectF(x+5f,baseY+3f-lift,x+slotW-5f,baseY+blockH-2f-lift)
                     p.alpha=if(i==animatingSlot) (150+105*moveProgress).toInt() else 255
-                    round(c,br,palette[stack[j]%palette.size],7f)
-                    p.color=0x28FFFFFF; p.style=Paint.Style.STROKE; p.strokeWidth=1f; c.drawRoundRect(br,7f,7f,p); p.style=Paint.Style.FILL
+                    round(c,block,palette[stack[j]%palette.size],6f)
+                    p.color=0x28FFFFFF
+                    p.style=Paint.Style.STROKE
+                    p.strokeWidth=1f
+                    c.drawRoundRect(block,6f,6f,p)
+                    p.style=Paint.Style.FILL
                     p.alpha=255
                 }
-                if(stack.isEmpty()) text(c,"+",x+slotW/2,top+slotH/2+5,20f,colorMuted(),false,Paint.Align.CENTER)
+                if(stack.isEmpty()) text(c,"+",x+slotW/2,y+slotH/2+5,20f,colorMuted(),false,Paint.Align.CENTER)
             }
-            val controlsY=(top+slotH+36f).coerceAtMost(logicalH-130f)
-            button(c,"undo","UNDO",20f,controlsY, (logicalW-54f)/2f,46f)
-            button(c,"restart","RESTART",34f+(logicalW-54f)/2f,controlsY,(logicalW-54f)/2f,46f)
-            text(c,"Tap a stack, then tap a destination  •  Drag also works",logicalW/2,logicalH-30f,10f,colorMuted(),false,Paint.Align.CENTER)
-            if(dragging && dragStart in board.indices) drawFloating(c,dragX,dragY,board[dragStart].lastOrNull())
+            c.restore()
+
+            if(contentHeight>boardViewport.height()) {
+                val track=RectF(logicalW-7f,boardViewport.top,logicalW-4f,boardViewport.bottom)
+                round(c,track,if(dark) 0xFF293449.toInt() else 0xFFDCE1EA.toInt(),3f)
+                val thumbH=(boardViewport.height()*boardViewport.height()/contentHeight).coerceAtLeast(34f)
+                val travel=boardViewport.height()-thumbH
+                val thumbY=boardViewport.top+(if(maxScroll>0f) gameScrollOffset/maxScroll else 0f)*travel
+                round(c,RectF(track.left,thumbY,track.right,thumbY+thumbH),accent,3f)
+            }
+            if(dragging && dragStart in board.indices)
+                drawFloating(c,dragX,dragY,board[dragStart].lastOrNull())
         }
         private fun drawFloating(c:Canvas,x:Float,y:Float,col:Int?) { if(col==null)return; round(c,RectF(x-22,y-22,x+22,y+22),palette[col%palette.size],8f) }
         private fun drawOverlay(c:Canvas,title:String,labels:List<String>) {
@@ -364,6 +402,8 @@ class MainActivity : Activity() {
         private fun newLevel(n:Int) {
             level=n.coerceAtLeast(1)
             board=generateSolvableBoard(level)
+            gameScrollOffset=0f
+            gameScrolling=false
             initial=board.map { it.toList() }
             history.clear()
             selected=-1
@@ -444,7 +484,7 @@ class MainActivity : Activity() {
         override fun onTouchEvent(e:MotionEvent):Boolean {
             val x=e.x/resources.displayMetrics.density; val y=e.y/resources.displayMetrics.density
             when(e.action) {
-                MotionEvent.ACTION_DOWN -> { touchDownX=x; touchDownY=y; lastTouchY=y; dragX=x; dragY=y; dragStart=slotAt(x,y); dragging=false; levelScrolling=false; return true }
+                MotionEvent.ACTION_DOWN -> { touchDownX=x; touchDownY=y; lastTouchY=y; gameLastTouchY=y; dragX=x; dragY=y; dragStart=slotAt(x,y); dragging=false; levelScrolling=false; gameScrolling=false; gameBoardTouch=screen=="game" && boardViewport.contains(x,y); return true }
                 MotionEvent.ACTION_MOVE -> {
                     if(screen=="levels") {
                         if(kotlin.math.abs(y-touchDownY)>12f) levelScrolling=true
@@ -457,6 +497,21 @@ class MainActivity : Activity() {
                         }
                         return true
                     }
+                    if(screen=="game" && gameBoardTouch &&
+                        kotlin.math.abs(y-touchDownY)>12f &&
+                        kotlin.math.abs(y-touchDownY)>kotlin.math.abs(x-touchDownX)) {
+                        gameScrolling=true
+                    }
+                    if(gameScrolling) {
+                        val cols=(((logicalW-26f)/(68f)).toInt()).coerceAtLeast(3)
+                        val rows=(board.size+cols-1)/cols
+                        val contentHeight=rows*136f+(rows-1)*22f
+                        val maxScroll=(contentHeight-boardViewport.height()).coerceAtLeast(0f)
+                        gameScrollOffset=(gameScrollOffset+gameLastTouchY-y).coerceIn(0f,maxScroll)
+                        gameLastTouchY=y
+                        invalidate()
+                        return true
+                    }
                     if(dragStart>=0 && (kotlin.math.abs(x-touchDownX)>12 || kotlin.math.abs(y-touchDownY)>12)) dragging=true
                     dragX=x; dragY=y
                     if(dragging)invalidate()
@@ -464,6 +519,7 @@ class MainActivity : Activity() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if(levelScrolling) { levelScrolling=false; return true }
+                    if(gameScrolling) { gameScrolling=false; gameBoardTouch=false; dragging=false; invalidate(); return true }
                     val target=buttonRects.entries.firstOrNull{it.value.contains(x,y)}?.key
                     if(target!=null) { handleButton(target); dragging=false; return true }
                     if(screen=="game") {
@@ -481,7 +537,7 @@ class MainActivity : Activity() {
             }
             return true
         }
-        private fun slotAt(x:Float,y:Float)=slotRects.indexOfFirst{it.contains(x,y)}
+        private fun slotAt(x:Float,y:Float):Int = if(!boardViewport.contains(x,y)) -1 else slotRects.indexOfFirst{it.contains(x,y)}
         private fun handleButton(id:String) {
             when(id) {
                 "play"->{playWood("select");startSaved()}
