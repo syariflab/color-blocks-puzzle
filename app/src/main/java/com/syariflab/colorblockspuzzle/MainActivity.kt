@@ -234,15 +234,24 @@ class MainActivity : Activity() {
             boardViewport.set(12f,viewportTop,logicalW-12f,viewportBottom)
             val maxScroll=(contentHeight-boardViewport.height()).coerceAtLeast(0f)
             gameScrollOffset=gameScrollOffset.coerceIn(0f,maxScroll)
+            // Center the complete board vertically whenever it fits.
+            // When it exceeds the viewport, start at the top and allow scrolling.
+            val contentTop=if(maxScroll<=0f)
+                viewportTop+(boardViewport.height()-contentHeight)/2f
+            else viewportTop-gameScrollOffset
 
             slotRects.clear()
             c.save()
             c.clipRect(boardViewport)
             for(i in board.indices) {
-                val col=i%columns
                 val row=i/columns
-                val x=18f+col*(slotW+gap)
-                val y=viewportTop+row*(slotH+rowGap)-gameScrollOffset
+                val col=i%columns
+                val firstIndex=row*columns
+                val itemsInRow=min(columns,board.size-firstIndex)
+                val rowWidth=itemsInRow*slotW+(itemsInRow-1)*gap
+                val rowStartX=(logicalW-rowWidth)/2f
+                val x=rowStartX+col*(slotW+gap)
+                val y=contentTop+row*(slotH+rowGap)
                 val r=RectF(x,y,x+slotW,y+slotH)
                 slotRects.add(r)
                 round(c,r,if(selected==i) (if(dark) 0xFF263858.toInt() else 0xFFDCE7FF.toInt()) else colorPanel(),
@@ -503,7 +512,7 @@ class MainActivity : Activity() {
                         gameScrolling=true
                     }
                     if(gameScrolling) {
-                        val cols=(((logicalW-26f)/(68f)).toInt()).coerceAtLeast(3)
+                        val cols=(((logicalW-36f+10f)/(58f+10f)).toInt()).coerceAtLeast(3)
                         val rows=(board.size+cols-1)/cols
                         val contentHeight=rows*136f+(rows-1)*22f
                         val maxScroll=(contentHeight-boardViewport.height()).coerceAtLeast(0f)
