@@ -2,7 +2,8 @@ package com.syariflab.colorblockspuzzle
 
 import android.app.Activity
 import android.media.AudioManager
-import android.media.ToneGenerator
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.animation.ValueAnimator
 import android.view.animation.DecelerateInterpolator
 import android.os.Bundle
@@ -55,7 +56,7 @@ class MainActivity : Activity() {
         private var moveAnimator: ValueAnimator? = null
         private var touchDownX = 0f
         private var touchDownY = 0f
-        private var tone: ToneGenerator? = null
+        private val activeTracks = mutableSetOf<AudioTrack>()
         private val slotRects = mutableListOf<RectF>()
         private val buttonRects = mutableMapOf<String, RectF>()
         private var scale = 1f
@@ -64,11 +65,57 @@ class MainActivity : Activity() {
 
         init {
             loadSavedBoard()
-            tone = try { ToneGenerator(AudioManager.STREAM_MUSIC, 22) } catch (_: Exception) { null }
+
         }
 
-        private fun playTone(type: Int, duration: Int = 65) {
-            if (sound) tone?.startTone(type, duration)
+        private fun playWood(kind: String) {
+            if (!sound) return
+            val sampleRate = 22050
+            val duration = if (kind == "win") 0.48 else if (kind == "move") 0.22 else 0.16
+            val count = (sampleRate * duration).toInt()
+            val pcm = ShortArray(count)
+            val base = when (kind) {
+                "select" -> 245.0
+                "move" -> 165.0
+                "invalid" -> 115.0
+                "undo" -> 205.0
+                "win" -> 290.0
+                else -> 220.0
+            }
+            val decay = if (kind == "win") 0.19 else if (kind == "move") 0.075 else 0.085
+            var seed = System.nanoTime()
+            for (i in 0 until count) {
+                val t = i.toDouble() / sampleRate
+                seed = seed xor (seed shl 13)
+                seed = seed xor (seed ushr 7)
+                seed = seed xor (seed shl 17)
+                val noise = ((seed and 0xFFFF).toDouble() / 32767.5) - 1.0
+                val envelope = kotlin.math.exp(-t / decay)
+                val attack = 1.0 - kotlin.math.exp(-t * 900.0)
+                val body = kotlin.math.sin(2.0 * Math.PI * base * t) * 0.52 +
+                    kotlin.math.sin(2.0 * Math.PI * base * 1.73 * t + 0.4) * 0.27 +
+                    kotlin.math.sin(2.0 * Math.PI * base * 2.41 * t + 1.1) * 0.13 +
+                    kotlin.math.sin(2.0 * Math.PI * 82.0 * t) * 0.18
+                val transient = noise * kotlin.math.exp(-t / 0.009) * 0.16
+                pcm[i] = ((body * envelope + transient) * attack * 10500.0)
+                    .coerceIn(-32767.0, 32767.0).toInt().toShort()
+            }
+            try {
+                val track = AudioTrack(AudioManager.STREAM_MUSIC, sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    pcm.size * 2, AudioTrack.MODE_STATIC)
+                synchronized(activeTracks) { activeTracks.add(track) }
+                track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                    override fun onMarkerReached(player: AudioTrack) {
+                        try { player.release() } catch (_: Exception) {}
+                        synchronized(activeTracks) { activeTracks.remove(player) }
+                    }
+                    override fun onPeriodicNotification(player: AudioTrack) {}
+                })
+                track.write(pcm, 0, pcm.size)
+                track.setNotificationMarkerPosition(pcm.size)
+                track.play()
+            } catch (_: Exception) {}
         }
 
         private fun animateMove(slot: Int) {
@@ -88,8 +135,10 @@ class MainActivity : Activity() {
 
         override fun onDetachedFromWindow() {
             moveAnimator?.cancel()
-            tone?.release()
-            tone = null
+            synchronized(activeTracks) {
+                activeTracks.forEach { try { it.stop(); it.release() } catch (_: Exception) {} }
+                activeTracks.clear()
+            }
             super.onDetachedFromWindow()
         }
 
@@ -263,12 +312,12 @@ class MainActivity : Activity() {
             repeat(amount){dst.add(src.removeAt(src.lastIndex))}
             moves++; selected=-1; save()
             animateMove(to)
-            if(isWon()) { playTone(ToneGenerator.TONE_PROP_PROMPT, 220); screen="win"; unlocked=maxOf(unlocked,level+1); prefs.edit().putInt("unlocked",unlocked).apply() }
-            else playTone(ToneGenerator.TONE_PROP_ACK, 75)
+            if(isWon()) { playWood("win"); screen="win"; unlocked=maxOf(unlocked,level+1); prefs.edit().putInt("unlocked",unlocked).apply() }
+            else playWood("move")
             invalidate(); return true
         }
         private fun isWon():Boolean = board.all{it.isEmpty() || (it.size==4 && it.all{v->v==it.first()})}
-        private fun undo() { if(history.isNotEmpty()) { restore(history.removeAt(history.lastIndex)); moves=(moves-1).coerceAtLeast(0); selected=-1; playTone(ToneGenerator.TONE_PROP_BEEP, 80); save(); invalidate() } }
+        private fun undo() { if(history.isNotEmpty()) { restore(history.removeAt(history.lastIndex)); moves=(moves-1).coerceAtLeast(0); selected=-1; playWood("undo"); save(); invalidate() } }
         private fun restart() { restore(initial); history.clear(); moves=0; selected=-1; screen="game"; save(); invalidate() }
         private fun startSaved() { if(board.isEmpty()) newLevel(level); else {screen="game"; selected=-1}; invalidate() }
 
@@ -284,10 +333,10 @@ class MainActivity : Activity() {
                         val dest=slotAt(x,y)
                         if(dragging && dragStart>=0 && dest>=0) moveGroup(dragStart,dest)
                         else if(dest>=0) {
-                            if(selected<0) { if(board[dest].isNotEmpty()) { selected=dest; playTone(ToneGenerator.TONE_PROP_BEEP2, 45) } }
+                            if(selected<0) { if(board[dest].isNotEmpty()) { selected=dest; playWood("select") } }
                             else if(selected==dest) selected=-1
                             else if(moveGroup(selected,dest)) selected=-1
-                            else { playTone(ToneGenerator.TONE_PROP_NACK, 55); if(board[dest].isNotEmpty()) selected=dest }
+                            else { playWood("invalid"); if(board[dest].isNotEmpty()) selected=dest }
                         }
                     }
                     dragging=false; invalidate(); return true
@@ -298,13 +347,13 @@ class MainActivity : Activity() {
         private fun slotAt(x:Float,y:Float)=slotRects.indexOfFirst{it.contains(x,y)}
         private fun handleButton(id:String) {
             when(id) {
-                "play"->{playTone(ToneGenerator.TONE_PROP_BEEP,45);startSaved()}
+                "play"->{playWood("select");startSaved()}
                 "levels"->{screen="levels"}
                 "settings"->{screen="settings"}
                 "back"->{screen="home"}
-                "pause"->{playTone(ToneGenerator.TONE_PROP_BEEP,45);screen="pause"}
+                "pause"->{playWood("select");screen="pause"}
                 "undo"->undo()
-                "restart"->{playTone(ToneGenerator.TONE_PROP_BEEP,45);restart()}
+                "restart"->{playWood("select");restart()}
                 "theme"->{dark=!dark;save()}
                 "sound"->{sound=!sound;save()}
                 "reset"->{prefs.edit().clear().apply();level=1;unlocked=1;newLevel(1);screen="settings"}
