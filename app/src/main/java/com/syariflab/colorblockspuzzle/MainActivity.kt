@@ -44,6 +44,10 @@ class MainActivity : Activity() {
         private val history = mutableListOf<List<List<Int>>>()
         private var selected = -1
         private var moves = 0
+        private var totalMoves = prefs.getInt("total_moves", prefs.getInt("moves", 0)).coerceAtLeast(0)
+        private var totalPlayMs = prefs.getLong("total_play_ms", 0L).coerceAtLeast(0L)
+        private var levelStartedAt = prefs.getLong("level_started_at", System.currentTimeMillis())
+        private var levelCompletionRecorded = prefs.getBoolean("level_completion_recorded", false)
         private var dark = prefs.getBoolean("dark", true)
         private var sound = prefs.getBoolean("sound", false)
         private var dragStart = -1
@@ -169,6 +173,7 @@ class MainActivity : Activity() {
                 "game" -> drawGame(canvas)
                 "pause" -> { drawGame(canvas); drawOverlay(canvas, "PAUSED", listOf("Resume","Restart","Home")) }
                 "win" -> { drawGame(canvas); drawOverlay(canvas, "LEVEL COMPLETE", listOf("Next Level","Replay","Home")) }
+                "final" -> drawFinal(canvas)
                 "levels" -> drawLevels(canvas)
                 "settings" -> drawSettings(canvas)
             }
@@ -208,6 +213,7 @@ class MainActivity : Activity() {
         private fun drawGame(c: Canvas) {
             text(c,"COLOR BLOCKS",20f,36f,13f,accent,true)
             text(c,"LEVEL $level",logicalW/2,78f,23f,colorText(),true,Paint.Align.CENTER)
+            text(c,difficultyName(level),logicalW/2,119f,10f,accent,true,Paint.Align.CENTER)
             text(c,"$moves MOVES",logicalW/2,101f,11f,colorMuted(),true,Paint.Align.CENTER)
             button(c,"pause","Ⅱ",logicalW-64f,18f,44f,38f)
 
@@ -335,6 +341,46 @@ class MainActivity : Activity() {
             else -> (6+(n-76)/12).coerceAtMost(8)
         }
 
+        private fun difficultyName(n:Int):String = when(n) {
+            in 1..20 -> "EASY"
+            in 21..40 -> "MEDIUM"
+            in 41..60 -> "HARD"
+            in 61..80 -> "VERY HARD"
+            in 81..99 -> "EXTREME"
+            else -> "FINAL CHALLENGE"
+        }
+
+        private fun formatDuration(ms:Long):String {
+            val seconds=ms.coerceAtLeast(0L)/1000L
+            val hours=seconds/3600L
+            val minutes=(seconds%3600L)/60L
+            val secs=seconds%60L
+            return if(hours>0) "%02d:%02d:%02d".format(hours,minutes,secs)
+                else "%02d:%02d".format(minutes,secs)
+        }
+
+        private fun completeCurrentLevel() {
+            if(levelCompletionRecorded) return
+            totalPlayMs+=(System.currentTimeMillis()-levelStartedAt).coerceAtLeast(0L)
+            levelCompletionRecorded=true
+            save()
+        }
+
+        private fun drawFinal(c:Canvas) {
+            text(c,"COLOR BLOCKS",logicalW/2,logicalH*0.17f,14f,accent,true,Paint.Align.CENTER)
+            text(c,"GAME",logicalW/2,logicalH*0.25f,27f,colorText(),true,Paint.Align.CENTER)
+            text(c,"COMPLETED",logicalW/2,logicalH*0.25f+38f,27f,colorText(),true,Paint.Align.CENTER)
+            text(c,"You conquered all 100 levels.",logicalW/2,logicalH*0.25f+76f,13f,colorMuted(),false,Paint.Align.CENTER)
+            val card=RectF(28f,logicalH*0.43f,logicalW-28f,logicalH*0.61f)
+            round(c,card,colorPanel(),18f,if(dark) 0xFF293449.toInt() else 0xFFDCE1EA.toInt())
+            text(c,"TOTAL MOVES",logicalW/2,card.top+34f,11f,colorMuted(),true,Paint.Align.CENTER)
+            text(c,totalMoves.toString(),logicalW/2,card.top+68f,25f,colorText(),true,Paint.Align.CENTER)
+            text(c,"TOTAL PLAY TIME  "+formatDuration(totalPlayMs),logicalW/2,card.top+98f,12f,colorMuted(),true,Paint.Align.CENTER)
+            button(c,"finalReplay","REPLAY LEVEL 100",30f,logicalH*0.68f,logicalW-60f,48f,true)
+            button(c,"finalLevels","SELECT LEVEL",30f,logicalH*0.68f+62f,logicalW-60f,46f)
+            button(c,"finalHome","HOME",30f,logicalH*0.68f+120f,logicalW-60f,46f)
+        }
+
         private fun isWonBoard(state:List<List<Int>>):Boolean =
             state.all { stack -> stack.isEmpty() || (stack.size==4 && stack.all { it==stack.first() }) }
 
@@ -346,17 +392,25 @@ class MainActivity : Activity() {
 
         private fun generateSolvableBoard(n:Int):MutableList<MutableList<Int>> {
             val colors=colorsForLevel(n)
-            val targetMoves=18+(n*2).coerceAtMost(100)
-            repeat(32) { attempt ->
+            // Targets reflect the practical reverse-scramble capacity of this ruleset.
+            val targetMoves=when(n) {
+                in 1..20 -> colors+1
+                in 21..40 -> colors+2
+                in 41..60 -> colors+3
+                in 61..80 -> colors+4
+                in 81..99 -> colors*2
+                else -> colors*2
+            }
+            var bestBoard:MutableList<MutableList<Int>>?=null
+            var bestMoves=-1
+            repeat(128) { attempt ->
                 val stacks=MutableList(colors+1) { mutableListOf<Int>() }
                 for(color in 0 until colors) repeat(4) { stacks[color].add(color) }
                 val reverseMoves=mutableListOf<Pair<Int,Int>>()
                 val rng=Random(n.toLong()*7919L+31L+attempt*104729L)
                 var guard=0
-                while(reverseMoves.size<targetMoves && guard<targetMoves*8) {
+                while(reverseMoves.size<targetMoves && guard<targetMoves*12) {
                     guard++
-                    // Only donate from a monochrome stack. This guarantees that the
-                    // inverse move can place the donated color back on the same stack.
                     val options=mutableListOf<Pair<Int,Int>>()
                     for(from in stacks.indices) {
                         val source=stacks[from]
@@ -365,9 +419,8 @@ class MainActivity : Activity() {
                         for(to in stacks.indices) {
                             if(to==from) continue
                             val destination=stacks[to]
-                            if(destination.size<4 && (destination.isEmpty() || destination.last()!=color)) {
+                            if(destination.size<4 && (destination.isEmpty() || destination.last()!=color))
                                 options.add(from to to)
-                            }
                         }
                     }
                     if(options.isEmpty()) break
@@ -376,16 +429,12 @@ class MainActivity : Activity() {
                     reverseMoves.add(from to to)
                 }
 
-                // Verify the reverse certificate using the exact group-transfer rules
-                // used by the game. A generated level is accepted only if this path
-                // returns every color to its own completed stack.
+                // Validate a complete legal solution path before accepting this board.
                 val proof=stacks.map { it.toMutableList() }.toMutableList()
                 var proofValid=true
                 for((originalSource,originalDestination) in reverseMoves.asReversed()) {
                     val source=proof[originalDestination]
                     val destination=proof[originalSource]
-                    // A previous inverse group move may already have returned
-                    // several identical blocks from this same destination.
                     if(source.isEmpty()) continue
                     if(destination.size>=4) { proofValid=false; break }
                     val color=source.last()
@@ -395,13 +444,14 @@ class MainActivity : Activity() {
                     if(amount<=0) { proofValid=false; break }
                     repeat(amount) { destination.add(source.removeAt(source.lastIndex)) }
                 }
-                if(proofValid && isWonBoard(proof) && isBoardValid(stacks,colors) && !isWonBoard(stacks)) {
-                    return stacks
+                if(proofValid && isWonBoard(proof) && isBoardValid(stacks,colors) &&
+                    !isWonBoard(stacks) && reverseMoves.size>bestMoves) {
+                    bestBoard=stacks.map { it.toMutableList() }.toMutableList()
+                    bestMoves=reverseMoves.size
                 }
             }
-
-            // Safe deterministic fallback: one block is displaced from its own
-            // completed stack into the spare slot, so the level is always solvable.
+            if(bestBoard!=null) return bestBoard!!
+            // Last-resort integrity fallback; normal generation retains the best verified scramble.
             val fallback=MutableList(colors+1) { mutableListOf<Int>() }
             for(color in 0 until colors) repeat(4) { fallback[color].add(color) }
             fallback[colors].add(fallback[0].removeAt(fallback[0].lastIndex))
@@ -409,8 +459,10 @@ class MainActivity : Activity() {
         }
 
         private fun newLevel(n:Int) {
-            level=n.coerceAtLeast(1)
+            level=n.coerceIn(1,100)
             board=generateSolvableBoard(level)
+            levelStartedAt=System.currentTimeMillis()
+            levelCompletionRecorded=false
             gameScrollOffset=0f
             gameScrolling=false
             initial=board.map { it.toList() }
@@ -424,7 +476,11 @@ class MainActivity : Activity() {
         private fun save() {
             val encoded=board.joinToString(";"){it.joinToString(",")}
             val initialEncoded=initial.joinToString(";"){it.joinToString(",")}
-            prefs.edit().putInt("save_version",2).putInt("level",level).putInt("unlocked",unlocked).putString("board",encoded).putString("initial",initialEncoded).putInt("moves",moves).putBoolean("dark",dark).putBoolean("sound",sound).apply()
+            prefs.edit().putInt("save_version",2).putInt("level",level).putInt("unlocked",unlocked)
+                .putString("board",encoded).putString("initial",initialEncoded).putInt("moves",moves)
+                .putInt("total_moves",totalMoves).putLong("total_play_ms",totalPlayMs)
+                .putLong("level_started_at",levelStartedAt).putBoolean("level_completion_recorded",levelCompletionRecorded)
+                .putBoolean("dark",dark).putBoolean("sound",sound).apply()
         }
         private fun parseBoard(raw:String):MutableList<MutableList<Int>> =
             raw.split(";").map { part ->
@@ -453,6 +509,10 @@ class MainActivity : Activity() {
             board=loaded
             initial=loadedInitial.map { it.toList() }
             moves=prefs.getInt("moves",0).coerceAtLeast(0)
+            totalMoves=prefs.getInt("total_moves",moves).coerceAtLeast(0)
+            totalPlayMs=prefs.getLong("total_play_ms",0L).coerceAtLeast(0L)
+            levelStartedAt=prefs.getLong("level_started_at",System.currentTimeMillis())
+            levelCompletionRecorded=prefs.getBoolean("level_completion_recorded",false)
             screen="home"
         }
         private fun snapshot()=board.map{it.toList()}
@@ -468,10 +528,16 @@ class MainActivity : Activity() {
             if(amount<=0) return false
             history.add(snapshot())
             repeat(amount){dst.add(src.removeAt(src.lastIndex))}
-            moves++; selected=-1; save()
+            moves++; totalMoves++; selected=-1; save()
             animateMove(to)
-            if(isWon()) { playWood("win"); screen="win"; unlocked=maxOf(unlocked,level+1); prefs.edit().putInt("unlocked",unlocked).apply() }
-            else playWood("move")
+            if(isWon()) {
+                playWood("win")
+                completeCurrentLevel()
+                if(level==100) screen="final" else screen="win"
+                unlocked=maxOf(unlocked,level+1).coerceAtMost(100)
+                prefs.edit().putInt("unlocked",unlocked).apply()
+                save()
+            } else playWood("move")
             invalidate(); return true
         }
         private fun isWon():Boolean = isWonBoard(board)
@@ -482,9 +548,10 @@ class MainActivity : Activity() {
             else {
                 selected=-1
                 if(isWon()) {
-                    unlocked=maxOf(unlocked,level+1)
+                    completeCurrentLevel()
+                    unlocked=maxOf(unlocked,level+1).coerceAtMost(100)
                     prefs.edit().putInt("unlocked",unlocked).apply()
-                    screen="win"
+                    screen=if(level==100) "final" else "win"
                 } else screen="game"
             }
             invalidate()
@@ -558,10 +625,13 @@ class MainActivity : Activity() {
                 "restart"->{playWood("select");restart()}
                 "theme"->{dark=!dark;save()}
                 "sound"->{sound=!sound;save()}
-                "reset"->{prefs.edit().clear().apply();level=1;unlocked=1;levelsScrollOffset=0f;newLevel(1);screen="settings"}
-                "overlay0"->{if(screen=="pause")screen="game" else if(screen=="win")newLevel(level+1)}
+                "reset"->{prefs.edit().clear().apply();level=1;unlocked=1;totalMoves=0;totalPlayMs=0L;levelCompletionRecorded=false;levelsScrollOffset=0f;newLevel(1);screen="settings"}
+                "overlay0"->{if(screen=="pause")screen="game" else if(screen=="win")newLevel((level+1).coerceAtMost(100))}
                 "overlay1"->{if(screen=="pause" || screen=="win")restart()}
                 "overlay2"->{screen="home"}
+                "finalReplay"->{newLevel(100)}
+                "finalLevels"->{levelsScrollOffset=0f;screen="levels"}
+                "finalHome"->{screen="home"}
                 else->if(id.startsWith("level")) { val n=id.removePrefix("level").toIntOrNull()?:1; if(n<=unlocked){level=n;newLevel(n)} }
             }
             invalidate()
