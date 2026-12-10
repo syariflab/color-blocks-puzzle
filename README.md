@@ -4,10 +4,12 @@ Native Android puzzle game built with Kotlin. No WebView, JavaScript, ads, analy
 
 ## Features
 - Offline classic color sorting puzzle
+- 100 levels with five difficulty stages and a final challenge
 - Vertical slots, capacity 4
 - Tap-to-move and drag-and-drop
 - Move the contiguous top group; partial group moves when destination space is limited
-- Undo, restart, level progression, local save
+- Undo, restart, level replay, and local save
+- Final completion screen with total moves and recorded play time
 - Lightweight custom Canvas rendering
 
 ## Build
