@@ -332,19 +332,27 @@ class MainActivity : Activity() {
         }
         private fun drawOverlayDummy() {}
 
+        // Capacity and color count deliberately vary inside each difficulty band.
+        // This prevents every level in a stage from sharing one identical board profile.
         private fun capacityForLevel(n:Int):Int = when(n) {
             in 1..20 -> 4
-            in 21..45 -> 5
-            else -> 6
+            in 21..40 -> 5
+            in 41..60 -> if(n%3==0) 6 else 5
+            in 61..80 -> if(n%5==0) 5 else 6
+            else -> if(n%7==0) 5 else 6
         }
 
         private fun colorsForLevel(n:Int):Int = when(n) {
             in 1..5 -> 2
             in 6..20 -> 3
-            in 21..40 -> 4
-            in 41..60 -> 5
-            in 61..75 -> 6
-            else -> (6+(n-76)/12).coerceAtMost(8)
+            in 21..30 -> if(n%3==0) 4 else 3
+            in 31..40 -> if(n%4==0) 5 else 4
+            in 41..50 -> if(n%3==0) 5 else 4
+            in 51..60 -> if(n%3==0) 6 else 5
+            in 61..70 -> if(n%4==0) 6 else 5
+            in 71..80 -> if(n%3==0) 7 else 6
+            in 81..90 -> if(n%3==0) 7 else 6
+            else -> if(n%4==0) 8 else 7
         }
 
         private fun difficultyName(n:Int):String = when(n) {
@@ -400,58 +408,120 @@ class MainActivity : Activity() {
             val colors=colorsForLevel(n)
             val capacity=capacityForLevel(n)
             val totalBlocks=colors*capacity
-            val targetMoves=(totalBlocks*0.76f).toInt().coerceAtLeast(colors+2)
+            val minSteps=(totalBlocks*1.7f).toInt().coerceAtLeast(colors*4)
+            val maxSteps=(totalBlocks*3.1f).toInt().coerceAtLeast(minSteps+1)
             var bestBoard:MutableList<MutableList<Int>>?=null
             var bestScore=Int.MIN_VALUE
-            repeat(512) { attempt ->
+
+            // A fresh seed makes every newly generated/replayed level a different puzzle.
+            val rng=Random(System.nanoTime() xor (System.currentTimeMillis() shl 17) xor (n.toLong()*104729L))
+            repeat(256) {
                 val stacks=MutableList(colors+1) { mutableListOf<Int>() }
                 for(color in 0 until colors) repeat(capacity) { stacks[color].add(color) }
-                val reverseMoves=mutableListOf<Pair<Int,Int>>()
-                val rng=Random(n.toLong()*7919L+31L+attempt*104729L)
+                val reverseMoves=mutableListOf<Triple<Int,Int,Int>>()
+                val targetSteps=rng.nextInt(minSteps,maxSteps+1)
+                var previousFrom=-1
+                var previousTo=-1
                 var guard=0
-                while(reverseMoves.size<targetMoves && guard<targetMoves*16) {
+
+                // Reverse-scramble from a solved board. Any contiguous top group may move,
+                // including groups exposed on already mixed stacks.
+                while(reverseMoves.size<targetSteps && guard<targetSteps*12) {
                     guard++
-                    val options=mutableListOf<Pair<Int,Int>>()
+                    data class Candidate(val from:Int,val to:Int,val amount:Int,val weight:Int)
+                    val options=mutableListOf<Candidate>()
                     for(from in stacks.indices) {
                         val source=stacks[from]
-                        if(source.size<=1 || source.any { it!=source.first() }) continue
+                        if(source.isEmpty()) continue
                         val color=source.last()
+                        val group=source.asReversed().takeWhile { it==color }.size
                         for(to in stacks.indices) {
-                            if(to==from) continue
+                            if(to==from || (from==previousTo && to==previousFrom)) continue
                             val destination=stacks[to]
-                            if(destination.size<capacity && (destination.isEmpty() || destination.last()!=color)) options.add(from to to)
+                            val free=capacity-destination.size
+                            if(free<=0 || (destination.isNotEmpty() && destination.last()==color)) continue
+                            val amount=min(group,free)
+                            if(amount<=0) continue
+                            // Prefer moves that create deeper, more interleaved stacks,
+                            // but retain randomness so the same profile is not repeated.
+                            val weight=1+destination.size*3+min(group,3)*2+
+                                if(destination.isEmpty()) 0 else 5
+                            options.add(Candidate(from,to,amount,weight))
                         }
                     }
                     if(options.isEmpty()) break
-                    val (from,to)=options[rng.nextInt(options.size)]
-                    stacks[to].add(stacks[from].removeAt(stacks[from].lastIndex))
-                    reverseMoves.add(from to to)
+                    val totalWeight=options.sumOf { it.weight }
+                    var pick=rng.nextInt(totalWeight)
+                    val chosen=options.first { candidate ->
+                        pick-=candidate.weight
+                        pick<0
+                    }
+                    repeat(chosen.amount) {
+                        stacks[chosen.to].add(stacks[chosen.from].removeAt(stacks[chosen.from].lastIndex))
+                    }
+                    reverseMoves.add(Triple(chosen.from,chosen.to,chosen.amount))
+                    previousFrom=chosen.from
+                    previousTo=chosen.to
                 }
+
+                // Verify the exact reverse path using legal group transfers.
                 val proof=stacks.map { it.toMutableList() }.toMutableList()
-                var proofValid=true
-                for((originalSource,originalDestination) in reverseMoves.asReversed()) {
+                var proofValid=reverseMoves.isNotEmpty()
+                for((originalSource,originalDestination,amount) in reverseMoves.asReversed()) {
                     val source=proof[originalDestination]
                     val destination=proof[originalSource]
-                    if(source.isEmpty() || destination.size>=capacity) { proofValid=false; break }
+                    if(source.size<amount || destination.size+amount>capacity) {
+                        proofValid=false
+                        break
+                    }
                     val color=source.last()
-                    if(destination.isNotEmpty() && destination.last()!=color) { proofValid=false; break }
-                    val group=source.asReversed().takeWhile { it==color }.size
-                    val amount=min(group,capacity-destination.size)
-                    if(amount<=0) { proofValid=false; break }
+                    if(destination.isNotEmpty() && destination.last()!=color) {
+                        proofValid=false
+                        break
+                    }
+                    if(source.asReversed().takeWhile { it==color }.size<amount) {
+                        proofValid=false
+                        break
+                    }
                     repeat(amount) { destination.add(source.removeAt(source.lastIndex)) }
                 }
-                if(proofValid && isWonBoard(proof,capacity) && isBoardValid(stacks,colors,capacity) && !isWonBoard(stacks,capacity)) {
+
+                if(proofValid && isWonBoard(proof,capacity) &&
+                    isBoardValid(stacks,colors,capacity) && !isWonBoard(stacks,capacity)) {
                     val mixedStacks=stacks.count { it.distinct().size>1 }
-                    val transitions=stacks.sumOf { stack -> (1 until stack.size).count { stack[it]!=stack[it-1] } }
+                    val transitions=stacks.sumOf { stack ->
+                        (1 until stack.size).count { stack[it]!=stack[it-1] }
+                    }
+                    val splitColors=(0 until colors).count { color ->
+                        stacks.count { color in it }>=2
+                    }
+                    val buriedGroups=stacks.sumOf { stack ->
+                        stack.indices.count { index ->
+                            index<stack.lastIndex && stack[index]!=stack[index+1]
+                        }
+                    }
                     val occupied=stacks.count { it.isNotEmpty() }
-                    val score=reverseMoves.size*100 + mixedStacks*55 + transitions*18 + occupied*7
-                    if(score>bestScore) { bestBoard=stacks.map { it.toMutableList() }.toMutableList(); bestScore=score }
+                    val score=reverseMoves.size*100 + mixedStacks*90 +
+                        transitions*45 + splitColors*65 + buriedGroups*30 + occupied*8
+                    if(score>bestScore) {
+                        bestBoard=stacks.map { it.toMutableList() }.toMutableList()
+                        bestScore=score
+                    }
                 }
             }
+
             if(bestBoard!=null) return bestBoard!!
+            // Safe fallback: retain a valid, solvable board if an extreme profile fails.
             val fallback=MutableList(colors+1) { mutableListOf<Int>() }
             for(color in 0 until colors) repeat(capacity) { fallback[color].add(color) }
-            fallback[colors].add(fallback[0].removeAt(fallback[0].lastIndex))
+            repeat(capacity-1) {
+                val from=rng.nextInt(colors)
+                val to=(from+1+rng.nextInt(colors))%colors
+                if(fallback[from].isNotEmpty() && fallback[to].size<capacity &&
+                    (fallback[to].isEmpty() || fallback[to].last()!=fallback[from].last())) {
+                    fallback[to].add(fallback[from].removeAt(fallback[from].lastIndex))
+                }
+            }
             return fallback
         }
 
