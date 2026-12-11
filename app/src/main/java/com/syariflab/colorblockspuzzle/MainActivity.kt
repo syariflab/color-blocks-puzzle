@@ -440,10 +440,16 @@ class MainActivity : Activity() {
                             val destination=stacks[to]
                             val free=capacity-destination.size
                             if(free<=0 || (destination.isNotEmpty() && destination.last()==color)) continue
-                            val amount=min(group,free)
-                            if(amount<=0) continue
-                            // Prefer moves that create deeper, more interleaved stacks,
-                            // but retain randomness so the same profile is not repeated.
+                            var maxAmount=min(group,free)
+                            // If a different color sits below this group, leave at least
+                            // one block of the current color behind. Otherwise the inverse
+                            // move would land on a mismatching color and become illegal.
+                            if(group<source.size) maxAmount=min(maxAmount,group-1)
+                            if(maxAmount<=0) continue
+                            // Partial transfers fragment color runs and create misleading
+                            // stacks. Full transfers are still allowed when they empty a
+                            // monochrome source stack.
+                            val amount=rng.nextInt(1,maxAmount+1)
                             val weight=1+destination.size*3+min(group,3)*2+
                                 if(destination.isEmpty()) 0 else 5
                             options.add(Candidate(from,to,amount,weight))
