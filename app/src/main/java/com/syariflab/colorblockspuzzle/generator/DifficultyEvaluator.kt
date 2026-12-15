@@ -4,7 +4,6 @@ import com.syariflab.colorblockspuzzle.core.BoardState
 import com.syariflab.colorblockspuzzle.core.GameRules
 import com.syariflab.colorblockspuzzle.core.PuzzleSolver
 import com.syariflab.colorblockspuzzle.core.SolverStatus
-import kotlin.system.nanoTime
 
 data class DifficultyMetrics(
     val minimumSolutionDepth: Int?,
@@ -41,7 +40,7 @@ class DifficultyEvaluator(
                 fragmentation(start), buriedGroups(start), false)
         }
 
-        val started = nanoTime()
+        val started = System.nanoTime()
         val timeoutNanos = timeoutMillis * 1_000_000L
         val queue = ArrayDeque<Node>()
         val visited = HashSet<String>()
@@ -55,7 +54,7 @@ class DifficultyEvaluator(
         var complete = true
 
         while (queue.isNotEmpty()) {
-            if (expanded >= maxStates || nanoTime() - started >= timeoutNanos) {
+            if (expanded >= maxStates || System.nanoTime() - started >= timeoutNanos) {
                 complete = false
                 break
             }
