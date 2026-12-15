@@ -39,13 +39,13 @@ class GameRulesTest {
     }
 
     @Test fun engineUndoAndRestartRestoreSnapshots() {
-        val initial = BoardState.of(listOf(listOf(0), listOf(0, 1), listOf(1), emptyList()), 2, 2)
+        val initial = BoardState.of(listOf(listOf(0, 1), listOf(0, 1), emptyList()), 2, 2)
         val engine = GameEngine(initial)
-        assertTrue(engine.move(1, 3))
+        assertTrue(engine.move(0, 2))
         assertEquals(1, engine.moveCount)
         assertTrue(engine.undo())
         assertEquals(initial, engine.board)
-        assertTrue(engine.move(0, 3))
+        assertTrue(engine.move(1, 2))
         engine.restart()
         assertEquals(initial, engine.board)
         assertEquals(0, engine.moveCount)
