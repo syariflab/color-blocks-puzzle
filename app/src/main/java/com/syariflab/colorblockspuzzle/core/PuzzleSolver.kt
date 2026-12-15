@@ -1,6 +1,5 @@
 package com.syariflab.colorblockspuzzle.core
 
-import kotlin.system.nanoTime
 
 enum class SolverStatus { SOLVED, UNSOLVABLE, LIMIT_REACHED, INVALID_BOARD }
 
@@ -24,13 +23,13 @@ class PuzzleSolver(
     }
 
     fun solve(start: BoardState): SolverResult {
-        val started = nanoTime()
+        val started = System.nanoTime()
         val validation = GameRules.validate(start)
         if (!validation.valid) {
-            return SolverResult(SolverStatus.INVALID_BOARD, elapsedNanos = nanoTime() - started)
+            return SolverResult(SolverStatus.INVALID_BOARD, elapsedNanos = System.nanoTime() - started)
         }
         if (GameRules.isSolved(start)) {
-            return SolverResult(SolverStatus.SOLVED, elapsedNanos = nanoTime() - started)
+            return SolverResult(SolverStatus.SOLVED, elapsedNanos = System.nanoTime() - started)
         }
 
         val queue = ArrayDeque<Node>()
@@ -41,8 +40,8 @@ class PuzzleSolver(
         val timeoutNanos = timeoutMillis * 1_000_000L
 
         while (queue.isNotEmpty()) {
-            if (expanded >= maxExpandedStates || nanoTime() - started >= timeoutNanos) {
-                return SolverResult(SolverStatus.LIMIT_REACHED, expandedStates = expanded, elapsedNanos = nanoTime() - started)
+            if (expanded >= maxExpandedStates || System.nanoTime() - started >= timeoutNanos) {
+                return SolverResult(SolverStatus.LIMIT_REACHED, expandedStates = expanded, elapsedNanos = System.nanoTime() - started)
             }
             val node = queue.removeFirst()
             expanded++
@@ -54,11 +53,11 @@ class PuzzleSolver(
                 val next = GameRules.apply(node.board, move) ?: continue
                 val path = node.path + move
                 if (GameRules.isSolved(next)) {
-                    return SolverResult(SolverStatus.SOLVED, path, expanded, nanoTime() - started)
+                    return SolverResult(SolverStatus.SOLVED, path, expanded, System.nanoTime() - started)
                 }
                 if (visited.add(GameRules.key(next))) queue.addLast(Node(next, path))
             }
         }
-        return SolverResult(SolverStatus.UNSOLVABLE, expandedStates = expanded, elapsedNanos = nanoTime() - started)
+        return SolverResult(SolverStatus.UNSOLVABLE, expandedStates = expanded, elapsedNanos = System.nanoTime() - started)
     }
 }
